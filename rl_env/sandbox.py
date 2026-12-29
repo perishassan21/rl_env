@@ -11,11 +11,14 @@ This is not a security boundary on its own. See SECURITY.md for the layers that 
 from __future__ import annotations
 
 import os
+import platform
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from .seccomp import Arch, build_program, detect_arch, install_snippet
 
 try:  # POSIX only
     import resource
@@ -117,3 +120,200 @@ def run_process(
 def run_python_file(script: Path, *, cwd: Path, limits: Limits) -> RunOutcome:
     """Run a script with the isolated interpreter flags (-I ignores env vars and cwd on sys.path)."""
     return run_process([sys.executable, "-I", str(script)], cwd=cwd, limits=limits)
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: an irrevocable audit hook installed before the agent's code runs.
+#
+# Python audit hooks cannot be removed. The runner below installs one, then executes
+# the agent's code. The hook refuses network sockets, subprocess and fork, ctypes/FFI,
+# process signalling, and file access outside the workspace (reads and writes), and it
+# blocks importing the C modules those features need. This closes the easy routes. It
+# does not replace a container: see SECURITY.md.
+# ---------------------------------------------------------------------------
+
+RUNNER_SOURCE = '''\
+"""Sandbox bootstrap: installs an audit hook, then runs the agent's code file."""
+import json
+import os
+import sys
+
+
+def _fail(msg):
+    sys.stderr.write("sandbox: " + msg + " (refusing to run)\\n")
+    os._exit(111)
+
+
+%(seccomp)s
+_install_seccomp(%(seccomp_program)r)
+
+_code_path = sys.argv[1]
+_cfg = json.loads(sys.argv[2])
+_READ = tuple(os.path.realpath(p) for p in _cfg["read"])
+_WRITE = tuple(os.path.realpath(p) for p in _cfg["write"])
+
+_DENY_EVENTS = frozenset(%(deny_events)r)
+_DENY_IMPORTS = frozenset(%(deny_imports)r)
+_FS_MUTATORS = frozenset(%(fs_mutators)r)
+_WRITE_BITS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+def _inside(path, roots):
+    return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+
+def _real(p):
+    return os.path.realpath(os.fsdecode(p))
+
+
+def _hook(event, args):
+    if event in _DENY_EVENTS:
+        raise PermissionError("sandbox: %%s is not allowed" %% event)
+    if event == "import":
+        name = args[0] or ""
+        if name.split(".")[0] in _DENY_IMPORTS:
+            raise ImportError("sandbox: module %%r is not allowed" %% name)
+        return
+    if event == "open":
+        target, mode, flags = args[0], args[1], args[2] if len(args) > 2 else 0
+        if target is None or isinstance(target, int):
+            return  # already-open file descriptor
+        writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
+            isinstance(flags, int) and bool(flags & _WRITE_BITS)
+        )
+        roots = _WRITE if writing else _READ + _WRITE
+        real = _real(target)
+        if not _inside(real, roots):
+            kind = "write" if writing else "read"
+            raise PermissionError("sandbox: %%s outside the workspace: %%s" %% (kind, real))
+        return
+    if event == "sqlite3.connect":
+        target = args[0] if args else ""
+        if isinstance(target, str) and target not in ("", ":memory:"):
+            if target.startswith("file:"):
+                raise PermissionError("sandbox: sqlite3 URI connections are not allowed")
+            real = _real(target)
+            if not _inside(real, _READ + _WRITE):
+                raise PermissionError("sandbox: sqlite3 database outside the workspace: %%s" %% real)
+        return
+    if event in ("os.listdir", "os.scandir"):
+        if args and args[0] is not None and not isinstance(args[0], int):
+            real = _real(args[0])
+            if not _inside(real, _READ + _WRITE):
+                raise PermissionError("sandbox: %%s outside the workspace: %%s" %% (event, real))
+        return
+    if event in _FS_MUTATORS:
+        for a in args[:2]:
+            if isinstance(a, (str, bytes)) or hasattr(a, "__fspath__"):
+                real = _real(a)
+                if not _inside(real, _WRITE):
+                    raise PermissionError("sandbox: %%s outside the workspace: %%s" %% (event, real))
+
+
+for _m in [m for m in sys.modules if m.split(".")[0] in _DENY_IMPORTS]:
+    del sys.modules[_m]  # ctypes was needed by the trusted seccomp install; drop it now
+sys.addaudithook(_hook)
+
+with open(_code_path, encoding="utf-8") as _fh:
+    _source = _fh.read()
+_globals = {"__name__": "__main__", "__builtins__": __builtins__}
+exec(compile(_source, "<agent>", "exec"), _globals)
+'''
+
+DENY_EVENTS = (
+    "socket.__new__",
+    "socket.connect",
+    "socket.bind",
+    "socket.sendto",
+    "socket.getaddrinfo",
+    "subprocess.Popen",
+    "os.system",
+    "os.exec",
+    "os.fork",
+    "os.forkpty",
+    "os.posix_spawn",
+    "os.spawn",
+    "os.kill",
+    "os.killpg",
+    "os.setsid",
+    "os.setuid",
+    "os.setgid",
+    "os.chroot",
+    "pty.spawn",
+    "ctypes.dlopen",
+    "ctypes.dlsym",
+    "ctypes.call_function",
+    "ctypes.addressof",
+    "ctypes.string_at",
+    "ctypes.memmove",
+)
+DENY_IMPORTS = (
+    "ctypes",
+    "_socket",
+    "_posixsubprocess",
+    "_ctypes",
+    "_multiprocessing",
+    "pty",
+    "_testcapi",
+    "_posixshmem",
+)
+FS_MUTATORS = (
+    "os.remove",
+    "os.rmdir",
+    "os.mkdir",
+    "os.rename",
+    "os.replace",
+    "os.chmod",
+    "os.chown",
+    "os.link",
+    "os.symlink",
+    "os.truncate",
+    "os.utime",
+)
+
+
+class SandboxUnavailable(RuntimeError):
+    """Raised when the platform cannot enforce the seccomp layer (fail closed)."""
+
+
+def runner_source(arch: Arch) -> str:
+    return RUNNER_SOURCE % {
+        "deny_events": DENY_EVENTS,
+        "deny_imports": DENY_IMPORTS,
+        "fs_mutators": FS_MUTATORS,
+        "seccomp": install_snippet(build_program(arch)).replace("%", "%%"),
+        "seccomp_program": build_program(arch),
+    }
+
+
+def _sandbox_roots(workspace: Path, scratch: Path) -> dict[str, list[str]]:
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}
+    read = [str(workspace), str(scratch), "/proc/self", "/dev/null", "/dev/urandom"]
+    read += [p for p in prefixes if p]
+    return {"read": read, "write": [str(workspace)]}
+
+
+def run_sandboxed(code: str, *, workspace: Path, scratch: Path, limits: Limits, name: str) -> RunOutcome:
+    """Write the agent's code and the runner into scratch/ (outside the workspace), then run it."""
+    import json
+
+    arch = detect_arch(platform.machine())
+    if arch is None or not sys.platform.startswith("linux"):
+        raise SandboxUnavailable(
+            f"run_python needs Linux on x86_64 or aarch64 (got {sys.platform}/{platform.machine()}); "
+            "use the Docker image instead"
+        )
+    scratch.mkdir(parents=True, exist_ok=True)
+    runner = scratch / f"_runner_{arch.name}.py"
+    if not runner.exists():
+        runner.write_text(runner_source(arch), encoding="utf-8")
+    code_path = scratch / name
+    code_path.write_text(code, encoding="utf-8")
+    argv = [
+        sys.executable,
+        "-I",
+        str(runner),
+        str(code_path),
+        json.dumps(_sandbox_roots(workspace, scratch)),
+    ]
+    return run_process(argv, cwd=workspace, limits=limits)

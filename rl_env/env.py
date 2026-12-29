@@ -9,8 +9,9 @@ An episode works like this:
 Rewards: -step_penalty per tool call, -invalid_penalty for malformed calls, and the
 grader score on submit. The total return is the sum of these.
 
-Safety note: run_python is a subprocess with a timeout, not a security sandbox. For
-untrusted policies, run the environment inside a container or VM.
+Safety: run_python runs under resource limits and an audit-hook sandbox (rl_env/sandbox.py).
+It is defence in depth, not a complete boundary. See SECURITY.md; run untrusted policies
+inside the container.
 """
 
 from __future__ import annotations
@@ -25,14 +26,15 @@ from pathlib import Path
 from typing import Any
 
 from .bio_tasks import Task
-from .sandbox import Limits, run_python_file
+from .sandbox import Limits, run_sandboxed
 
 MAX_OBS_CHARS = 4000
 
 TOOL_DOCS = """Tools (reply with exactly one JSON object per step):
   {"tool": "list_files", "args": {}}
   {"tool": "read_file", "args": {"path": "<relative path>", "max_chars": 4000}}
-  {"tool": "run_python", "args": {"code": "<python source>"}}   # 5 s limit, cwd = workspace, stdlib only
+  {"tool": "run_python", "args": {"code": "<python source>"}}   # stdlib only, cwd = workspace
+  #   (no network, no subprocesses, no files outside the workspace)
   {"tool": "submit", "args": {"answer": {...}}}                  # ends the episode
 """
 
@@ -213,9 +215,13 @@ class TaskEnv:
         code = args.get("code")
         if not isinstance(code, str) or not code.strip():
             raise ToolError("code must be a non-empty string")
-        script = self._scripts / f"script_{self.steps}.py"
-        script.write_text(code, encoding="utf-8")
-        outcome = run_python_file(script, cwd=self._workspace, limits=self.limits)
+        outcome = run_sandboxed(
+            code,
+            workspace=self._workspace,
+            scratch=self._scripts,
+            limits=self.limits,
+            name=f"script_{self.steps}.py",
+        )
         if outcome.timed_out:
             return f"ERROR: timed out after {self.limits.wall_seconds}s (process group killed)"
         out = outcome.stdout
