@@ -60,9 +60,11 @@ A policy is any callable `obs: str -> action`, where `action` is a JSON string o
 ```python
 from rl_env import TaskEnv, make_gc_orf_task, run_episode
 
+
 def my_llm_policy(obs: str) -> str:
     # Send `obs` to your model and return its reply. The env parses one JSON object from it.
     ...
+
 
 with TaskEnv(make_gc_orf_task, max_steps=12) as env:
     result = run_episode(env, my_llm_policy, seed=7)
