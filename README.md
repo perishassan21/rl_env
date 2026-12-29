@@ -46,11 +46,15 @@ rl-env-eval --family motif_scan --policy random --seeds 50 \
     --trajectories results/motif_random.jsonl        # one JSON line per episode
 ```
 
-Or run inside the container, with no network access:
+Or run inside the hardened container (no network, read-only root, no capabilities):
 
 ```bash
 docker build -t rl-env .
-docker run --rm --network none rl-env
+docker run --rm --init --network none --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --pids-limit 128 --memory 512m --memory-swap 512m --cpus 1 \
+  rl-env
 ```
 
 ## Using it with an agent
@@ -122,12 +126,16 @@ stay below 0.2.
 - **Packaging**: `pyproject.toml` with no runtime dependencies; the `rl-env-eval` console script
   is installed with the package.
 
+## Security
+
+`run_python` runs agent code in layers: the container, a kernel seccomp filter, an audit-hook
+sandbox, and resource limits. See [SECURITY.md](SECURITY.md) for the threat model, the tests
+that check each layer, and the open risks. The layers are defence in depth, not a substitute
+for running hostile policies in a hardened container on a dedicated host.
+
 ## Limitations
 
-- **Sandbox**: `run_python` is a timeout-limited subprocess, not a security boundary. The
-  Dockerfile runs it as an unprivileged user, and CI runs the tests with networking disabled.
-  That is still not a hardened sandbox for hostile code. For untrusted models, add seccomp,
-  resource limits, and a read-only root filesystem.
+- **Sandbox**: see SECURITY.md, especially "Open risks".
 - **Grading**: exact match, which suits these numeric and string tasks. Free-text tasks would
   need rubric or model-based grading, which this repo does not implement.
 - **Tasks**: synthetic and small, meant to demonstrate the framework and its verification
