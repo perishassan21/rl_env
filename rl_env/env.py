@@ -12,6 +12,7 @@ grader score on submit. The total return is the sum of these.
 Safety note: run_python is a subprocess with a timeout, not a security sandbox. For
 untrusted policies, run the environment inside a container or VM.
 """
+
 from __future__ import annotations
 
 import json
@@ -21,9 +22,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Union
+from typing import Any
 
 from .bio_tasks import Task
 
@@ -36,7 +38,7 @@ TOOL_DOCS = """Tools (reply with exactly one JSON object per step):
   {"tool": "submit", "args": {"answer": {...}}}                  # ends the episode
 """
 
-Action = Union[str, dict]
+Action = str | dict
 Policy = Callable[[str], Action]
 
 
@@ -132,7 +134,7 @@ class TaskEnv:
                 shutil.rmtree(d, ignore_errors=True)
         self._workspace = self._scripts = None
 
-    def __enter__(self) -> "TaskEnv":
+    def __enter__(self) -> TaskEnv:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -215,7 +217,7 @@ class TaskEnv:
         script.write_text(code, encoding="utf-8")
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", str(script)],   # -I: ignore env vars and cwd on sys.path
+                [sys.executable, "-I", str(script)],  # -I: ignore env vars and cwd on sys.path
                 cwd=self._workspace,
                 capture_output=True,
                 text=True,

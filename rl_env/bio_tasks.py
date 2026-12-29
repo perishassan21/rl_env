@@ -3,11 +3,13 @@
 Each task is generated from an integer seed, so the hidden truth is reproducible
 and the grader needs no model in the loop.
 """
+
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 # Standard genetic code, codons indexed in TCAG order.
 _TCAG = "TCAG"
@@ -26,8 +28,8 @@ SENSE_CODONS = sorted(c for c in CODON_TABLE if c not in STOP_CODONS)
 class Task:
     task_id: str
     prompt: str
-    files: dict[str, str]          # written into the workspace at reset
-    truth: dict[str, Any]          # hidden from the agent
+    files: dict[str, str]  # written into the workspace at reset
+    truth: dict[str, Any]  # hidden from the agent
     grader: Callable[[dict, dict], tuple[float, dict]]
 
 
@@ -43,12 +45,12 @@ def find_longest_orf(seq: str) -> tuple[int, int, str] | None:
     for frame in range(3):
         i = frame
         while i + 3 <= n:
-            if seq[i:i + 3] != "ATG":
+            if seq[i : i + 3] != "ATG":
                 i += 3
                 continue
             j, stop_end = i, None
             while j + 3 <= n:
-                if seq[j:j + 3] in STOP_CODONS:
+                if seq[j : j + 3] in STOP_CODONS:
                     stop_end = j + 3
                     break
                 j += 3
@@ -62,7 +64,7 @@ def find_longest_orf(seq: str) -> tuple[int, int, str] | None:
     if best is None:
         return None
     _, start, stop_end, _ = best
-    protein = "".join(CODON_TABLE[seq[k:k + 3]] for k in range(start, stop_end - 3, 3))
+    protein = "".join(CODON_TABLE[seq[k : k + 3]] for k in range(start, stop_end - 3, 3))
     return start, stop_end - start, protein
 
 
@@ -79,10 +81,15 @@ def grade_gc_orf(answer: dict, truth: dict) -> tuple[float, dict]:
     gc = answer.get("gc_percent")
     detail = {
         "gc_percent": 1.0 if _is_num(gc) and abs(gc - truth["gc_percent"]) <= 0.01 + 1e-9 else 0.0,
-        "orf_start": 1.0 if _is_int(answer.get("orf_start")) and answer["orf_start"] == truth["orf_start"] else 0.0,
-        "orf_length_nt": 1.0 if _is_int(answer.get("orf_length_nt")) and answer["orf_length_nt"] == truth["orf_length_nt"] else 0.0,
-        "protein": 1.0 if isinstance(answer.get("protein"), str)
-        and answer["protein"].strip().upper() == truth["protein"] else 0.0,
+        "orf_start": 1.0
+        if _is_int(answer.get("orf_start")) and answer["orf_start"] == truth["orf_start"]
+        else 0.0,
+        "orf_length_nt": 1.0
+        if _is_int(answer.get("orf_length_nt")) and answer["orf_length_nt"] == truth["orf_length_nt"]
+        else 0.0,
+        "protein": 1.0
+        if isinstance(answer.get("protein"), str) and answer["protein"].strip().upper() == truth["protein"]
+        else 0.0,
     }
     return sum(detail.values()) / len(detail), detail
 
@@ -119,7 +126,7 @@ def _planted_orf(rng: random.Random) -> str:
 
 
 def _wrap(seq: str, width: int = 60) -> str:
-    return "\n".join(seq[i:i + width] for i in range(0, len(seq), width))
+    return "\n".join(seq[i : i + width] for i in range(0, len(seq), width))
 
 
 def make_gc_orf_task(seed: int = 0) -> Task:
@@ -128,7 +135,7 @@ def make_gc_orf_task(seed: int = 0) -> Task:
     seq = list(_random_dna(rng, length))
     orf = _planted_orf(rng)
     pos = rng.randint(0, length - len(orf))
-    seq[pos:pos + len(orf)] = orf
+    seq[pos : pos + len(orf)] = orf
     seq_str = "".join(seq)
 
     # Soft-masked (lowercase) region: a trap for agents that forget to normalise case.

@@ -27,10 +27,16 @@ python examples/run_baselines.py
 from rl_env import TaskEnv, make_gc_orf_task, run_episode
 
 with TaskEnv(make_gc_orf_task, max_steps=12) as env:
-    obs = env.reset(seed=7)                     # task prompt + tool docs
+    obs = env.reset(seed=7)  # task prompt + tool docs
     res = env.step('{"tool": "read_file", "args": {"path": "sequence.fasta"}}')
-    res = env.step({"tool": "submit", "args": {"answer": {
-        "gc_percent": 48.25, "orf_start": 120, "orf_length_nt": 207, "protein": "MK..."}}})
+    res = env.step(
+        {
+            "tool": "submit",
+            "args": {
+                "answer": {"gc_percent": 48.25, "orf_start": 120, "orf_length_nt": 207, "protein": "MK..."}
+            },
+        }
+    )
     print(res.reward, res.info["detail"])
 ```
 

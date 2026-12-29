@@ -1,4 +1,3 @@
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -7,8 +6,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "examples"))
 
-from rl_env import TaskEnv, ToolError, find_longest_orf, make_gc_orf_task, parse_action, run_episode  # noqa: E402
 from run_baselines import oracle_policy  # noqa: E402
+
+from rl_env import (  # noqa: E402
+    TaskEnv,
+    ToolError,
+    find_longest_orf,
+    make_gc_orf_task,
+    parse_action,
+    run_episode,
+)
 
 
 class OrfTests(unittest.TestCase):

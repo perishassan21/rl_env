@@ -6,6 +6,7 @@
 
 Usage (from the project root):  python examples/run_baselines.py
 """
+
 from __future__ import annotations
 
 import json
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from rl_env import TaskEnv, make_gc_orf_task, run_episode  # noqa: E402
 
 # An independent, deliberately naive solver: try every ATG and scan forward.
-SOLVER = r'''
+SOLVER = r"""
 import json
 from pathlib import Path
 
@@ -52,7 +53,7 @@ length, start, stop_end = best
 protein = "".join(table[seq[k:k + 3]] for k in range(start, stop_end - 3, 3))
 print("ANSWER: " + json.dumps({"gc_percent": gc, "orf_start": start,
                                "orf_length_nt": length, "protein": protein}))
-'''
+"""
 
 
 def oracle_policy():
@@ -75,13 +76,30 @@ def random_policy(rng: random.Random):
         if choice < 0.25:
             return json.dumps({"tool": "list_files", "args": {}})
         if choice < 0.5:
-            return json.dumps({"tool": "read_file", "args": {"path": rng.choice(["sequence.fasta", "../etc/passwd", "nope.txt"])}})
+            return json.dumps(
+                {
+                    "tool": "read_file",
+                    "args": {"path": rng.choice(["sequence.fasta", "../etc/passwd", "nope.txt"])},
+                }
+            )
         if choice < 0.7:
             return json.dumps({"tool": "run_python", "args": {"code": "print(42)"}})
         if choice < 0.8:
             return "not json at all"
-        return json.dumps({"tool": "submit", "args": {"answer": {"gc_percent": rng.uniform(0, 100), "orf_start": 0,
-                                                                "orf_length_nt": 3, "protein": "M"}}})
+        return json.dumps(
+            {
+                "tool": "submit",
+                "args": {
+                    "answer": {
+                        "gc_percent": rng.uniform(0, 100),
+                        "orf_start": 0,
+                        "orf_length_nt": 3,
+                        "protein": "M",
+                    }
+                },
+            }
+        )
+
     return policy
 
 
@@ -99,7 +117,10 @@ def main() -> None:
         for seed in seeds:
             r = run_episode(env, random_policy(rng), seed=seed)
             scores.append(r.score)
-            print(f"seed={seed} score={r.score:.2f} return={r.total_reward:+.3f} steps={r.steps} truncated={r.truncated}")
+            print(
+                f"seed={seed} score={r.score:.2f} return={r.total_reward:+.3f} "
+                f"steps={r.steps} truncated={r.truncated}"
+            )
         print(f"random mean score: {sum(scores) / len(scores):.3f}")
 
 
