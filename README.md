@@ -21,7 +21,7 @@ a hidden ground truth, a grader with per-field partial credit, and an independen
   │                                  ┌───────────────────────┐
   │   hidden truth ─────────────────▶│  grader(answer, truth)│──▶ reward in [0, 1]
   │                                  └───────────────────────┘
-  │   tools: list_files · read_file · run_python (timeout, -I) · submit
+  │   tools: list_files · read_file · run_python (sandboxed) · submit
 ```
 
 | Module | Role |
@@ -29,6 +29,8 @@ a hidden ground truth, a grader with per-field partial credit, and an independen
 | `rl_env/env.py` | `TaskEnv` (reset / step / close), tool dispatch, reward accounting, `run_episode` |
 | `rl_env/bio_tasks.py` | `Task`, genetic code, ORF finder, `gc_orf` family |
 | `rl_env/motif_tasks.py` | `motif_scan` family: both-strand motif search with exact positions |
+| `rl_env/sandbox.py` | resource limits, process-group kill, and the audit-hook sandbox for `run_python` |
+| `rl_env/seccomp.py` | kernel seccomp-bpf filter (Linux x86_64 and aarch64) |
 | `rl_env/registry.py` | name → task factory |
 | `rl_env/baselines.py` | oracle solvers (one per family) and a random policy |
 | `rl_env/evaluate.py` | evaluation harness and CLI (`rl-env-eval` / `python -m rl_env`) |
@@ -38,7 +40,7 @@ a hidden ground truth, a grader with per-field partial credit, and an independen
 ```bash
 pip install -e ".[dev]"
 
-python -m unittest discover tests -v                 # 40 tests
+python -m unittest discover tests -v                 # 74 tests
 ruff check . && ruff format --check .                # lint and format
 
 rl-env-eval --family gc_orf --policy oracle --seeds 20
@@ -118,7 +120,8 @@ stay below 0.2.
 
 - **Determinism**: tasks come from integer seeds. Train and eval splits should use disjoint seed
   ranges.
-- **Tests**: 40 unit and integration tests cover the ORF and motif algorithms, grader edge cases
+- **Tests**: 74 unit and integration tests cover the sandbox layers and known bypass routes, the
+  ORF and motif algorithms, grader edge cases
   (booleans are not integers, partial credit, order-insensitive positions), path containment,
   timeouts, truncation, workspace cleanup, oracle solvability, and the CLI gate.
 - **CI** (`.github/workflows/ci.yml`): lint and format, tests on Python 3.10–3.13, oracle and
@@ -152,4 +155,4 @@ for running hostile policies in a hardened container on a dedicated host.
 
 ## License
 
-No license has been chosen yet. Tell me which one you want and I'll add it.
+MIT. See [LICENSE](LICENSE).
