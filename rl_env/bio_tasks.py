@@ -27,6 +27,7 @@ SENSE_CODONS = sorted(c for c in CODON_TABLE if c not in STOP_CODONS)
 @dataclass(frozen=True)
 class Task:
     task_id: str
+    family: str  # e.g. "gc_orf"; selects the matching baseline solver
     prompt: str
     files: dict[str, str]  # written into the workspace at reset
     truth: dict[str, Any]  # hidden from the agent
@@ -152,6 +153,7 @@ def make_gc_orf_task(seed: int = 0) -> Task:
     fasta = f">synthetic_seq_{seed} length={len(seq_str)}\n{_wrap(seq_str)}\n"
     return Task(
         task_id=f"gc_orf_{seed}",
+        family="gc_orf",
         prompt=_PROMPT,
         files={"sequence.fasta": fasta},
         truth={"gc_percent": gc, "orf_start": start, "orf_length_nt": length_nt, "protein": protein},

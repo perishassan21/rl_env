@@ -4,9 +4,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "examples"))
-
-from run_baselines import oracle_policy  # noqa: E402
 
 from rl_env import (  # noqa: E402
     TaskEnv,
@@ -16,6 +13,7 @@ from rl_env import (  # noqa: E402
     parse_action,
     run_episode,
 )
+from rl_env.baselines import oracle_policy  # noqa: E402
 
 
 class OrfTests(unittest.TestCase):
@@ -127,7 +125,7 @@ class OracleTests(unittest.TestCase):
     def test_oracle_solves_every_seed(self):
         with TaskEnv(make_gc_orf_task) as env:
             for seed in range(3):
-                res = run_episode(env, oracle_policy(), seed=seed)
+                res = run_episode(env, oracle_policy("gc_orf"), seed=seed)
                 self.assertAlmostEqual(res.score, 1.0, msg=f"seed {seed}")
 
 
