@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package and dev tools
+        run: pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Format check
+        run: ruff format --check .
+
+      - name: Unit tests
+        run: python -m unittest discover tests -v
+
+      - name: Oracle gate (every task family must stay solvable)
+        run: |
+          for family in gc_orf motif_scan; do
+            rl-env-eval --family "$family" --policy oracle --seeds 20 \
+              --min-mean-score 1.0 --out "results/oracle_${family}.json"
+          done
+
+      - name: Random baseline gate (grader must not be gameable by noise)
+        run: |
+          for family in gc_orf motif_scan; do
+            rl-env-eval --family "$family" --policy random --seeds 50 \
+              --min-mean-score 0.0 --out "results/random_${family}.json" > /dev/null
+          done
+          python - <<'PY'
+          import json, pathlib
+          for f in pathlib.Path("results").glob("random_*.json"):
+              score = json.loads(f.read_text())["mean_score"]
+              assert score < 0.2, f"{f.name}: random mean score {score} >= 0.2"
+              print(f"{f.name}: {score}")
+          PY
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ matrix.python-version }}
+          path: results/
