@@ -14,6 +14,7 @@ from rl_env import (  # noqa: E402
     run_episode,
 )
 from rl_env.baselines import oracle_policy  # noqa: E402
+from rl_env.sandbox import Limits  # noqa: E402
 
 
 class OrfTests(unittest.TestCase):
@@ -98,7 +99,7 @@ class EnvTests(unittest.TestCase):
             self.assertIn("True", res.observation)
 
     def test_run_python_timeout(self):
-        with TaskEnv(make_gc_orf_task, tool_timeout=0.5) as env:
+        with TaskEnv(make_gc_orf_task, limits=Limits(wall_seconds=0.5)) as env:
             env.reset()
             res = env.step({"tool": "run_python", "args": {"code": "while True: pass"}})
             self.assertIn("timed out", res.observation)

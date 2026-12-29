@@ -16,11 +16,8 @@ untrusted policies, run the environment inside a container or VM.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
-import subprocess
-import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from .bio_tasks import Task
+from .sandbox import Limits, run_python_file
 
 MAX_OBS_CHARS = 4000
 
@@ -99,13 +97,13 @@ class TaskEnv:
         make_task: Callable[[int], Task],
         *,
         max_steps: int = 12,
-        tool_timeout: float = 5.0,
+        limits: Limits | None = None,
         step_penalty: float = 0.01,
         invalid_penalty: float = 0.05,
     ):
         self.make_task = make_task
         self.max_steps = max_steps
-        self.tool_timeout = tool_timeout
+        self.limits = limits or Limits()
         self.step_penalty = step_penalty
         self.invalid_penalty = invalid_penalty
         self.task: Task | None = None
@@ -217,21 +215,13 @@ class TaskEnv:
             raise ToolError("code must be a non-empty string")
         script = self._scripts / f"script_{self.steps}.py"
         script.write_text(code, encoding="utf-8")
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-I", str(script)],  # -I: ignore env vars and cwd on sys.path
-                cwd=self._workspace,
-                capture_output=True,
-                text=True,
-                timeout=self.tool_timeout,
-                env={"PATH": os.environ.get("PATH", ""), "PYTHONHASHSEED": "0"},
-            )
-        except subprocess.TimeoutExpired:
-            return f"ERROR: timed out after {self.tool_timeout}s"
-        out = proc.stdout
-        if proc.stderr:
-            out += "\n[stderr]\n" + proc.stderr
-        return _truncate(out or "(no output)") + f"\n[exit code {proc.returncode}]"
+        outcome = run_python_file(script, cwd=self._workspace, limits=self.limits)
+        if outcome.timed_out:
+            return f"ERROR: timed out after {self.limits.wall_seconds}s (process group killed)"
+        out = outcome.stdout
+        if outcome.stderr:
+            out += "\n[stderr]\n" + outcome.stderr
+        return _truncate(out or "(no output)") + f"\n[exit code {outcome.returncode}]"
 
     def _grade(self, args: dict) -> tuple[float, dict]:
         answer = args.get("answer")
