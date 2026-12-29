@@ -61,6 +61,8 @@ class EpisodeResult:
     steps: int
     score: float
     truncated: bool
+    detail: dict[str, float] = field(default_factory=dict)  # per-field scores on submit
+    invalid_actions: int = 0
 
 
 def _truncate(text: str, limit: int = MAX_OBS_CHARS) -> str:
@@ -238,15 +240,27 @@ class TaskEnv:
         return self.task.grader(answer, self.task.truth)
 
 
-def run_episode(env: TaskEnv, policy: Policy, seed: int = 0) -> EpisodeResult:
+def run_episode(
+    env: TaskEnv,
+    policy: Policy,
+    seed: int = 0,
+    on_step: Callable[[str, Action, StepResult], None] | None = None,
+) -> EpisodeResult:
+    """Roll out one episode. on_step(obs_before, action, result) is called after every step."""
     obs = env.reset(seed)
-    score, truncated = 0.0, False
-    total = 0.0
+    result = EpisodeResult(total_reward=0.0, steps=0, score=0.0, truncated=False)
     while not env.done:
-        res = env.step(policy(obs))
+        action = policy(obs)
+        res = env.step(action)
+        if on_step is not None:
+            on_step(obs, action, res)
         obs = res.observation
-        total = res.info.get("total_reward", total)
-        truncated = res.truncated
+        if "error" in res.info:
+            result.invalid_actions += 1
         if "score" in res.info:
-            score = res.info["score"]
-    return EpisodeResult(total_reward=total, steps=env.steps, score=score, truncated=truncated)
+            result.score = res.info["score"]
+            result.detail = dict(res.info["detail"])
+        result.total_reward = res.info.get("total_reward", result.total_reward)
+        result.truncated = res.truncated
+    result.steps = env.steps
+    return result

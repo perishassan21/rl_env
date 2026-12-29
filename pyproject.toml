@@ -13,6 +13,9 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["ruff>=0.4"]
 
+[project.scripts]
+rl-env-eval = "rl_env.evaluate:main"
+
 [tool.setuptools.packages.find]
 include = ["rl_env*"]
 
