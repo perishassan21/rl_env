@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -21,12 +22,23 @@ def _run(code: str, limits: Limits):
         return run_python_file(script, cwd=tmp, limits=limits)
 
 
+def _eventually_dead(pid: int, timeout: float = 2.0) -> bool:
+    """SIGKILL is delivered asynchronously, so poll briefly before deciding."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _is_dead_or_zombie(pid):
+            return True
+        time.sleep(0.02)
+    return _is_dead_or_zombie(pid)
+
+
 def _is_dead_or_zombie(pid: int) -> bool:
-    stat = Path(f"/proc/{pid}/stat")
-    if not stat.exists():
-        return True
-    # field 3 of /proc/<pid>/stat is the state; 'Z' means exited but not yet reaped
-    return stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True  # reaped between checks
+    # the state field follows the ')' that closes the command name; 'Z' = exited, not reaped
+    return text.rsplit(")", 1)[1].split()[0] == "Z"
 
 
 @unittest.skipUnless(POSIX and Path("/proc").exists(), "needs POSIX and /proc")
@@ -45,7 +57,7 @@ class ProcessGroupTests(unittest.TestCase):
             outcome = run_python_file(script, cwd=tmp, limits=Limits(wall_seconds=1.0))
             self.assertTrue(outcome.timed_out)
             child = int((tmp / "child.pid").read_text())
-        self.assertTrue(_is_dead_or_zombie(child), "background child survived the timeout")
+        self.assertTrue(_eventually_dead(child), "background child survived the timeout")
 
     def test_background_child_reaped_after_normal_exit(self):
         code = (
@@ -62,7 +74,7 @@ class ProcessGroupTests(unittest.TestCase):
             self.assertFalse(outcome.timed_out)
             child = int((tmp / "child.pid").read_text())
         self.assertIn("done", outcome.stdout)
-        self.assertTrue(_is_dead_or_zombie(child))
+        self.assertTrue(_eventually_dead(child))
 
 
 @unittest.skipUnless(POSIX, "rlimits are POSIX only")

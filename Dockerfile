@@ -3,7 +3,7 @@
 # Build:
 #   docker build -t rl-env .
 # Run tests with the hardened runtime flags (use these for any untrusted policy):
-#   docker run --rm --network none --read-only \
+#   docker run --rm --init --network none --read-only \
 #     --tmpfs /tmp:rw,noexec,nosuid,size=64m \
 #     --cap-drop ALL --security-opt no-new-privileges:true \
 #     --pids-limit 128 --memory 512m --memory-swap 512m --cpus 1 \

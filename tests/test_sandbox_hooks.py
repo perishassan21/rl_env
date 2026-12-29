@@ -109,13 +109,12 @@ class FilesystemTests(unittest.TestCase):
         self.assertIn("sequence.fasta", obs)
         self.assertIn("exit code 0", obs)
 
-    def test_sqlite_outside_blocked(self):
-        obs = run("import sqlite3\nprint(sqlite3.connect('/etc/hostname').execute('select 1').fetchall())")
-        self.assertIn("sqlite3 database outside the workspace", obs)
-
-    def test_sqlite_memory_allowed(self):
-        obs = run("import sqlite3\nprint(sqlite3.connect(':memory:').execute('select 41+1').fetchall())")
-        self.assertIn("[(42,)]", obs)
+    def test_sqlite_blocked(self):
+        # sqlite3 can read arbitrary files, and its audit events only exist on newer Pythons,
+        # so the module is denied outright.
+        obs = run("import sqlite3\nprint('opened')")
+        self.assertNotIn("opened", obs)
+        self.assertIn("not allowed", obs)
 
     def test_remove_outside_blocked(self):
         obs = run("import os\nos.remove('/etc/hostname')\nprint('removed')")

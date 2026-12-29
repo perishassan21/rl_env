@@ -40,6 +40,11 @@ class KernelLayerTests(unittest.TestCase):
     def tearDown(self):
         MARKER.unlink(missing_ok=True)
 
+    @unittest.skipUnless(
+        sys.version_info >= (3, 13),
+        "the _posixsubprocess.fork_exec argument list differs across CPython versions; "
+        "this call uses the 3.13 signature",
+    )
     def test_fork_exec_bypass_is_blocked_by_kernel(self):
         code = (
             "import importlib, os\n"
@@ -51,6 +56,11 @@ class KernelLayerTests(unittest.TestCase):
         obs = run(code)
         self.assertIn("Operation not permitted", obs)
         self.assertFalse(MARKER.exists())
+
+    def test_seccomp_filter_is_installed(self):
+        # /proc/self/status reports "Seccomp: 2" when a filter is attached (any Python version)
+        obs = run("print([l for l in open('/proc/self/status') if l.startswith('Seccomp:')][0])")
+        self.assertIn("Seccomp:\t2", obs)
 
     def test_importlib_fork_blocked(self):
         obs = run("import importlib\nimportlib.import_module('posix').fork()\nprint('forked')")

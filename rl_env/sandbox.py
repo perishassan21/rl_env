@@ -249,6 +249,8 @@ DENY_EVENTS = (
 )
 DENY_IMPORTS = (
     "ctypes",
+    "sqlite3",
+    "_sqlite3",
     "_socket",
     "_posixsubprocess",
     "_ctypes",
