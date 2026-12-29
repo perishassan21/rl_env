@@ -1,81 +1,146 @@
-# rl_env: verifiable RL environment for LLM agents
+# rl-env
 
-A tool-using environment with a deterministic grader. The agent works in a sandboxed
-workspace, calls tools one JSON object per step, and ends the episode with `submit`.
-Reward is the grader's score in [0, 1], minus small per-step and invalid-action penalties.
+[![CI](https://github.com/perishassan21/rl_env/actions/workflows/ci.yml/badge.svg)](https://github.com/perishassan21/rl_env/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.10%20|%203.11%20|%203.12%20|%203.13-blue)
+![deps](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-## Layout
+A verifiable, tool-using reinforcement-learning environment for LLM agents. An agent works in a
+sandboxed workspace, calls tools one JSON object per step, and ends the episode with `submit`.
+The reward comes from a deterministic grader, so no model is needed to score an episode.
+
+The standard library is the only runtime dependency. Every task family has a seeded generator,
+a hidden ground truth, a grader with per-field partial credit, and an independent reference solver.
+
+## Architecture
 
 ```
-rl_env/
-  env.py          TaskEnv (reset / step / close), tools, parse_action, run_episode
-  bio_tasks.py    Task dataclass, genetic-code utilities, seeded DNA/ORF task family
-examples/
-  run_baselines.py   oracle (should score 1.0) and random (should score ~0) policies
-tests/
-  test_env.py        unit and integration tests
+          reset(seed)                       step(action)
+ Task ──▶ workspace/ (files)  ◀──────────── agent (LLM or policy)
+  │        ├─ sequence.fasta                 │  one JSON tool call per step
+  │        └─ motif.txt                      ▼
+  │                                  ┌───────────────────────┐
+  │   hidden truth ─────────────────▶│  grader(answer, truth)│──▶ reward in [0, 1]
+  │                                  └───────────────────────┘
+  │   tools: list_files · read_file · run_python (timeout, -I) · submit
 ```
+
+| Module | Role |
+|---|---|
+| `rl_env/env.py` | `TaskEnv` (reset / step / close), tool dispatch, reward accounting, `run_episode` |
+| `rl_env/bio_tasks.py` | `Task`, genetic code, ORF finder, `gc_orf` family |
+| `rl_env/motif_tasks.py` | `motif_scan` family: both-strand motif search with exact positions |
+| `rl_env/registry.py` | name → task factory |
+| `rl_env/baselines.py` | oracle solvers (one per family) and a random policy |
+| `rl_env/evaluate.py` | evaluation harness and CLI (`rl-env-eval` / `python -m rl_env`) |
 
 ## Quick start
 
 ```bash
-python -m unittest discover tests -v
-python examples/run_baselines.py
+pip install -e ".[dev]"
+
+python -m unittest discover tests -v                 # 40 tests
+ruff check . && ruff format --check .                # lint and format
+
+rl-env-eval --family gc_orf --policy oracle --seeds 20
+rl-env-eval --family motif_scan --policy random --seeds 50 \
+    --trajectories results/motif_random.jsonl        # one JSON line per episode
 ```
+
+Or run inside the container, with no network access:
+
+```bash
+docker build -t rl-env .
+docker run --rm --network none rl-env
+```
+
+## Using it with an agent
+
+A policy is any callable `obs: str -> action`, where `action` is a JSON string or dict.
 
 ```python
 from rl_env import TaskEnv, make_gc_orf_task, run_episode
 
+def my_llm_policy(obs: str) -> str:
+    # Send `obs` to your model and return its reply. The env parses one JSON object from it.
+    ...
+
 with TaskEnv(make_gc_orf_task, max_steps=12) as env:
-    obs = env.reset(seed=7)  # task prompt + tool docs
-    res = env.step('{"tool": "read_file", "args": {"path": "sequence.fasta"}}')
-    res = env.step(
-        {
-            "tool": "submit",
-            "args": {
-                "answer": {"gc_percent": 48.25, "orf_start": 120, "orf_length_nt": 207, "protein": "MK..."}
-            },
-        }
-    )
-    print(res.reward, res.info["detail"])
+    result = run_episode(env, my_llm_policy, seed=7)
+    print(result.score, result.detail, result.invalid_actions)
 ```
 
-## Tools
+Invalid JSON, unknown tools, and path escapes return an error observation and a small penalty.
+The episode continues, so the agent can recover.
 
-| tool        | args                          | effect                                        |
-|-------------|-------------------------------|-----------------------------------------------|
-| `list_files`| none                          | lists workspace files with sizes              |
-| `read_file` | `path`, `max_chars`           | reads a file (path must stay inside workspace)|
-| `run_python`| `code`                        | runs stdlib Python in the workspace, 5 s limit|
-| `submit`    | `answer` (object)             | grades the answer and ends the episode        |
+## Task families
+
+**`gc_orf`**: given a FASTA file with line wrapping and a soft-masked lowercase region, report
+GC content, and the start, length, and protein translation of the longest forward-frame ORF.
+Four equal-weight fields.
+
+**`motif_scan`**: given a sequence and a motif, report the reverse complement and every
+occurrence on the forward and reverse strands (overlaps counted). Three equal-weight fields.
+
+Both families make the trap explicit (lowercase soft-masking) and define tie-breaking rules in
+the prompt, so the grader's notion of correct is unambiguous.
 
 ## Reward
 
-- `-step_penalty` (default 0.01) for every tool call
-- `-invalid_penalty` (default 0.05) for malformed JSON, unknown tools, or bad args
-- grader score in [0, 1] on `submit`
-- truncated at `max_steps` with no submit: score 0
+| Event | Reward |
+|---|---|
+| each tool call | `-0.01` (`step_penalty`) |
+| malformed or disallowed call | `-0.05` (`invalid_penalty`) |
+| `submit` | grader score in `[0, 1]` |
+| out of steps without submit | episode truncated, score `0` |
 
-## Included task: `gc_orf_*`
+## Baseline results
 
-Given a FASTA file (with line wrapping and a soft-masked lowercase region), the agent
-must report GC content, the start, length and protein of the longest forward-frame ORF.
-Four equal-weight fields, so partial credit is possible. The truth is computed by
-`find_longest_orf`, and the hidden truth is never written to the workspace.
+Produced by `rl-env-eval` in CI, on the seeds shown.
+
+| Family | Policy | Seeds | Mean score | Mean steps |
+|---|---|---|---|---|
+| `gc_orf` | oracle (independent naive solver) | 20 | **1.00** | 2.0 |
+| `motif_scan` | oracle (independent naive solver) | 20 | **1.00** | 2.0 |
+| `gc_orf` | random | 50 | 0.00 | — |
+| `motif_scan` | random | 50 | 0.00 | — |
+
+The oracle shows each task is solvable through the tool interface. The random baseline shows
+the graders aren't gamed by noise. CI enforces both: the oracle must score 1.0 and random must
+stay below 0.2.
+
+## Engineering notes
+
+- **Determinism**: tasks come from integer seeds. Train and eval splits should use disjoint seed
+  ranges.
+- **Tests**: 40 unit and integration tests cover the ORF and motif algorithms, grader edge cases
+  (booleans are not integers, partial credit, order-insensitive positions), path containment,
+  timeouts, truncation, workspace cleanup, oracle solvability, and the CLI gate.
+- **CI** (`.github/workflows/ci.yml`): lint and format, tests on Python 3.10–3.13, oracle and
+  random gates for every family, and a container build with tests run under `--network none`.
+- **Packaging**: `pyproject.toml` with no runtime dependencies; the `rl-env-eval` console script
+  is installed with the package.
+
+## Limitations
+
+- **Sandbox**: `run_python` is a timeout-limited subprocess, not a security boundary. The
+  Dockerfile runs it as an unprivileged user, and CI runs the tests with networking disabled.
+  That is still not a hardened sandbox for hostile code. For untrusted models, add seccomp,
+  resource limits, and a read-only root filesystem.
+- **Grading**: exact match, which suits these numeric and string tasks. Free-text tasks would
+  need rubric or model-based grading, which this repo does not implement.
+- **Tasks**: synthetic and small, meant to demonstrate the framework and its verification
+  practices. They aren't a benchmark.
+- **Docker**: the image was written and wired into CI, but could not be built in the authoring
+  environment. The CI `docker` job is the first build.
 
 ## Adding a task family
 
-Write a function `make_task(seed) -> Task` that returns:
-- `prompt`: what the agent must do, and the exact answer schema
-- `files`: a dict of `path -> content` written into the workspace
-- `truth`: hidden expected values
-- `grader(answer, truth) -> (score in [0, 1], per_field_dict)`
+1. Write `make_task(seed) -> Task`, with a prompt that fixes the exact answer schema, `files`,
+   hidden `truth`, and a `grader(answer, truth) -> (score, per_field)`.
+2. Register it in `rl_env/registry.py`.
+3. Add a naive, independent oracle solver to `rl_env/baselines.py::SOLVERS`.
+4. Add tests: algorithm helpers, grader edge cases, and an oracle-solves-all-seeds test.
 
-Then pass it to `TaskEnv(make_task)`.
+## License
 
-## Caveats
-
-- `run_python` is a timeout-limited subprocess, **not** a security boundary. Run untrusted
-  policies inside a container or VM.
-- The grader is exact-match. Tasks with free-text answers need a looser or rubric-based grader.
-- The random seed fully determines the task, so train and eval splits should use disjoint seed ranges.
+No license has been chosen yet. Tell me which one you want and I'll add it.
