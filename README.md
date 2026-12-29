@@ -132,8 +132,7 @@ stay below 0.2.
   need rubric or model-based grading, which this repo does not implement.
 - **Tasks**: synthetic and small, meant to demonstrate the framework and its verification
   practices. They aren't a benchmark.
-- **Docker**: the image was written and wired into CI, but could not be built in the authoring
-  environment. The CI `docker` job is the first build.
+- **Docker**: the image is built and its tests run with `--network none` in CI on every push.
 
 ## Adding a task family
 
