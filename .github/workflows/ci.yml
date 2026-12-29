@@ -63,3 +63,15 @@ jobs:
         with:
           name: eval-results-${{ matrix.python-version }}
           path: results/
+
+  docker:
+    name: Docker build and sandboxed tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t rl-env .
+
+      - name: Run tests inside the container with no network access
+        run: docker run --rm --network none rl-env
