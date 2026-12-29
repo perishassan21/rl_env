@@ -51,8 +51,26 @@ print("ANSWER: " + json.dumps({"gc_percent": gc, "orf_start": start,
                                "orf_length_nt": length, "protein": protein}))
 """
 
+MOTIF_SOLVER = r"""
+import json
+from pathlib import Path
+
+seq = "".join(l.strip() for l in Path("sequence.fasta").read_text().splitlines()
+              if not l.startswith(">")).upper()
+motif = Path("motif.txt").read_text().strip().upper()
+comp = {"A": "T", "C": "G", "G": "C", "T": "A"}
+rc = "".join(comp[c] for c in reversed(motif))
+
+def occ(p):
+    return [i for i in range(len(seq) - len(p) + 1) if seq[i:i + len(p)] == p]
+
+print("ANSWER: " + json.dumps({"rc_motif": rc, "forward_positions": occ(motif),
+                               "reverse_positions": occ(rc)}))
+"""
+
 SOLVERS: dict[str, str] = {
     "gc_orf": ORF_SOLVER,
+    "motif_scan": MOTIF_SOLVER,
 }
 
 

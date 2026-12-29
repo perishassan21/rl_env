@@ -116,7 +116,7 @@ Submit with: {"tool": "submit", "args": {"answer": {"gc_percent": <float>, "orf_
 """
 
 
-def _random_dna(rng: random.Random, n: int) -> str:
+def random_dna(rng: random.Random, n: int) -> str:
     return "".join(rng.choice("ACGT") for _ in range(n))
 
 
@@ -126,14 +126,14 @@ def _planted_orf(rng: random.Random) -> str:
     return "ATG" + "".join(body) + rng.choice(sorted(STOP_CODONS))
 
 
-def _wrap(seq: str, width: int = 60) -> str:
+def wrap_fasta(seq: str, width: int = 60) -> str:
     return "\n".join(seq[i : i + width] for i in range(0, len(seq), width))
 
 
 def make_gc_orf_task(seed: int = 0) -> Task:
     rng = random.Random(seed)
     length = rng.randint(400, 900)
-    seq = list(_random_dna(rng, length))
+    seq = list(random_dna(rng, length))
     orf = _planted_orf(rng)
     pos = rng.randint(0, length - len(orf))
     seq[pos : pos + len(orf)] = orf
@@ -150,7 +150,7 @@ def make_gc_orf_task(seed: int = 0) -> Task:
     assert orf_info is not None, "planted ORF must exist"
     start, length_nt, protein = orf_info
 
-    fasta = f">synthetic_seq_{seed} length={len(seq_str)}\n{_wrap(seq_str)}\n"
+    fasta = f">synthetic_seq_{seed} length={len(seq_str)}\n{wrap_fasta(seq_str)}\n"
     return Task(
         task_id=f"gc_orf_{seed}",
         family="gc_orf",
