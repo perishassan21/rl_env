@@ -65,7 +65,7 @@ jobs:
           path: results/
 
   docker:
-    name: Docker build and sandboxed tests
+    name: Docker build and hardened sandbox checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,5 +73,31 @@ jobs:
       - name: Build image
         run: docker build -t rl-env .
 
-      - name: Run tests inside the container with no network access
-        run: docker run --rm --network none rl-env
+      - name: Run tests in the hardened container
+        run: |
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 128 --memory 512m --memory-swap 512m --cpus 1 \
+            rl-env
+
+      - name: Verify the container has no network
+        run: |
+          if docker run --rm --network none rl-env \
+               python -c "import socket; socket.create_connection(('1.1.1.1', 80), timeout=5)"; then
+            echo "FAIL: network reachable from container"; exit 1
+          fi
+          echo "network blocked, as expected"
+
+      - name: Verify the root filesystem is read-only
+        run: |
+          if docker run --rm --read-only rl-env sh -c 'touch /app/should_fail' 2>/dev/null; then
+            echo "FAIL: root filesystem is writable"; exit 1
+          fi
+          echo "read-only root, as expected"
+
+      - name: Verify the process runs as the unprivileged user
+        run: |
+          uid=$(docker run --rm rl-env id -u)
+          test "$uid" = "10001" || { echo "FAIL: uid is $uid"; exit 1; }
+          echo "uid 10001, as expected"
