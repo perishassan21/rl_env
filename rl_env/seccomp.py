@@ -7,6 +7,10 @@ Python code. It denies:
   * clone without CLONE_THREAD: no new processes (threads still allowed)
   * clone3                    : answered with ENOSYS so glibc falls back to clone
   * socket(AF_INET | AF_INET6): no IP networking (AF_UNIX stays available)
+  * io_uring_setup            : io_uring can open sockets without calling socket()
+  * ptrace, process_vm_*, pidfd_getfd: no reading or controlling other processes, such as
+    the parent that holds the grader's truth and the model API key
+  * x32 syscalls (x86_64)     : they alias the denied calls under different numbers
 
 Denied calls return EPERM, so Python code sees a normal OSError.
 
@@ -28,6 +32,7 @@ _OFF_ARG0 = 16
 # BPF opcodes
 _LD_W_ABS = 0x20  # BPF_LD | BPF_W | BPF_ABS
 _JEQ_K = 0x15  # BPF_JMP | BPF_JEQ | BPF_K
+_JGE_K = 0x35  # BPF_JMP | BPF_JGE | BPF_K
 _JSET_K = 0x45  # BPF_JMP | BPF_JSET | BPF_K
 _RET_K = 0x06  # BPF_RET | BPF_K
 
@@ -38,6 +43,7 @@ EPERM = 1
 ENOSYS = 38
 
 CLONE_THREAD = 0x00010000
+X32_SYSCALL_BIT = 0x40000000
 AF_INET = 2
 AF_INET6 = 10
 
@@ -59,6 +65,11 @@ X86_64 = Arch(
         "vfork": 58,
         "execve": 59,
         "execveat": 322,
+        "ptrace": 101,
+        "process_vm_readv": 310,
+        "process_vm_writev": 311,
+        "io_uring_setup": 425,
+        "pidfd_getfd": 438,
         "clone3": 435,
     },
 )
@@ -71,6 +82,11 @@ AARCH64 = Arch(
         "clone": 220,
         "execve": 221,
         "execveat": 281,
+        "ptrace": 117,
+        "process_vm_readv": 270,
+        "process_vm_writev": 271,
+        "io_uring_setup": 425,
+        "pidfd_getfd": 438,
         "clone3": 435,
     },
 )
@@ -106,7 +122,9 @@ def build_program(arch: Arch) -> bytes:
     label("arch_ok")
     emit(_LD_W_ABS, _OFF_NR)
 
-    always_deny = [arch.nr[n] for n in ("execve", "execveat", "fork", "vfork") if n in arch.nr]
+    if arch.name == "x86_64":
+        emit(_JGE_K, X32_SYSCALL_BIT, "deny", None)
+    always_deny = [nr for name, nr in arch.nr.items() if name not in ("socket", "clone", "clone3")]
     for nr in always_deny:
         emit(_JEQ_K, nr, "deny", None)
     emit(_JEQ_K, arch.nr["clone3"], "clone3", None)

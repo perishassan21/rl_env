@@ -130,5 +130,46 @@ class OracleTests(unittest.TestCase):
                 self.assertAlmostEqual(res.score, 1.0, msg=f"seed {seed}")
 
 
+class MessyModelReplyTests(unittest.TestCase):
+    """Replies seen from real models must never crash an episode, and valid calls must count."""
+
+    def step(self, action):
+        with TaskEnv(make_gc_orf_task) as env:
+            env.reset(seed=0)
+            return env.step(action)
+
+    def test_valid_calls_inside_messy_text(self):
+        call = '{"tool": "list_files", "args": {}}'
+        for text in (
+            "I'll use {x} first. " + call + " then {done}",
+            call + "\n" + '{"tool": "submit", "args": {"answer": {}}}',
+            '<think>{"tool": "submit", "args": {}}</think>' + call,
+        ):
+            self.assertIn("sequence.fasta", self.step(text).observation, text)
+
+    def test_raw_newline_in_code_string(self):
+        res = self.step('{"tool": "run_python", "args": {"code": "print(1)\nprint(2)"}}')
+        self.assertIn("1\n2", res.observation)
+
+    def test_hostile_values_are_errors_not_crashes(self):
+        for text in (
+            '{"tool": "run_python", "args": {"code": "print(\'\\ud800\')"}}',
+            '{"tool": "read_file", "args": {"path": "a\\u0000b"}}',
+            '{"tool": "read_file", "args": {"path": "sequence.fasta", "max_chars": Infinity}}',
+            '{"tool": "submit", "args": {"answer": {"gc_percent": 1' + "0" * 400 + "}}}",
+            '{"tool": "submit", "args": ' + '{"a": ' * 100000,
+        ):
+            res = self.step(text)
+            self.assertIn("ERROR", res.observation)
+            self.assertFalse(res.terminated)
+
+    def test_file_listing_is_bounded(self):
+        with TaskEnv(make_gc_orf_task) as env:
+            env.reset(seed=0)
+            code = "for i in range(2000): open(f'f{i}', 'w').close()"
+            env.step({"tool": "run_python", "args": {"code": code}})
+            self.assertLess(len(env.step({"tool": "list_files"}).observation), 5000)
+
+
 if __name__ == "__main__":
     unittest.main()

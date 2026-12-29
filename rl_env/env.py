@@ -71,16 +71,45 @@ def _truncate(text: str, limit: int = MAX_OBS_CHARS) -> str:
     return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
 
 
-def parse_action(action: Action) -> tuple[str, dict]:
-    """Accept a dict, or a string containing one JSON object (code fences tolerated)."""
-    if isinstance(action, str):
-        match = re.search(r"\{.*\}", action, re.S)
-        if not match:
-            raise ToolError("reply with one JSON object")
+_JSON = json.JSONDecoder(strict=False)  # tolerate raw newlines inside strings, common in code
+_MAX_JSON_CANDIDATES = 200
+
+
+def _extract_call(text: str) -> Any:
+    """Return the first JSON object in text that has a "tool" field.
+
+    Models often wrap the call in prose, code fences or <think> blocks, and some emit several
+    calls at once. Only the first call counts: the agent has not seen the result it would need
+    for a second one. If no object has a "tool" field, the first object is returned so that the
+    caller can report what is wrong with it.
+    """
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    first: Any = None
+    error = ""
+    pos = text.find("{")
+    for _ in range(_MAX_JSON_CANDIDATES):
+        if pos < 0:
+            break
         try:
-            obj = json.loads(match.group(0))
+            obj, _end = _JSON.raw_decode(text, pos)
         except json.JSONDecodeError as exc:
-            raise ToolError(f"invalid JSON: {exc.msg}") from None
+            error = error or exc.msg
+        except (RecursionError, ValueError):
+            error = error or "too deeply nested or contains an oversized number"
+        else:
+            if "tool" in obj:
+                return obj
+            first = first or obj
+        pos = text.find("{", pos + 1)
+    if first is not None:
+        return first
+    raise ToolError(f"invalid JSON: {error}" if error else "reply with one JSON object")
+
+
+def parse_action(action: Action) -> tuple[str, dict]:
+    """Accept a dict, or a string containing a JSON tool call (see _extract_call)."""
+    if isinstance(action, str):
+        obj = _extract_call(action)
     elif isinstance(action, dict):
         obj = action
     else:
@@ -190,8 +219,13 @@ class TaskEnv:
     def _resolve(self, rel: Any) -> Path:
         if not isinstance(rel, str) or not rel:
             raise ToolError("path must be a non-empty string")
+        if "\0" in rel:
+            raise ToolError("path must not contain null characters")
         root = self._workspace.resolve()
-        path = (root / rel).resolve()
+        try:
+            path = (root / rel).resolve()
+        except (OSError, RuntimeError, ValueError):
+            raise ToolError("invalid path") from None
         if not path.is_relative_to(root):
             raise ToolError("path escapes the workspace")
         return path
@@ -199,15 +233,15 @@ class TaskEnv:
     def _list_files(self) -> str:
         files = sorted(p for p in self._workspace.rglob("*") if p.is_file())
         lines = [f"{p.relative_to(self._workspace).as_posix()} ({p.stat().st_size} bytes)" for p in files]
-        return "\n".join(lines) or "(workspace is empty)"
+        return _truncate("\n".join(lines)) or "(workspace is empty)"
 
     def _read_file(self, args: dict) -> str:
         path = self._resolve(args.get("path"))
         if not path.is_file():
             raise ToolError(f"no such file: {args.get('path')}")
         try:
-            limit = min(int(args.get("max_chars", MAX_OBS_CHARS)), MAX_OBS_CHARS)
-        except (TypeError, ValueError):
+            limit = max(1, min(int(args.get("max_chars", MAX_OBS_CHARS)), MAX_OBS_CHARS))
+        except (TypeError, ValueError, OverflowError):
             raise ToolError("max_chars must be an integer") from None
         return _truncate(path.read_text(encoding="utf-8", errors="replace"), limit)
 
@@ -215,6 +249,10 @@ class TaskEnv:
         code = args.get("code")
         if not isinstance(code, str) or not code.strip():
             raise ToolError("code must be a non-empty string")
+        try:
+            code.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ToolError("code must be valid Unicode text") from None
         outcome = run_sandboxed(
             code,
             workspace=self._workspace,
@@ -233,7 +271,10 @@ class TaskEnv:
         answer = args.get("answer")
         if not isinstance(answer, dict):
             raise ToolError('submit needs {"answer": {...}} with an object value')
-        return self.task.grader(answer, self.task.truth)
+        try:
+            return self.task.grader(answer, self.task.truth)
+        except OverflowError:
+            raise ToolError("answer contains a number that is too large") from None
 
 
 def run_episode(
