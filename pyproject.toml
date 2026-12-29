@@ -18,6 +18,7 @@ dev = ["ruff==0.16.9"]
 
 [project.scripts]
 rl-env-eval = "rl_env.evaluate:main"
+rl-env-llm = "rl_env.llm_eval:main"
 
 [tool.setuptools.packages.find]
 include = ["rl_env*"]

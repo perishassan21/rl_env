@@ -28,7 +28,8 @@ Outermost first. Each layer assumes the ones above it may be bypassed.
 2. **seccomp-bpf filter** (`rl_env/seccomp.py`). Installed by a trusted runner before the
    agent's code runs, so it is inherited by everything the agent starts. Irrevocable from
    Python. Denies `execve`, `execveat`, `fork`, `vfork`, `clone` without `CLONE_THREAD`, and
-   `AF_INET`/`AF_INET6` sockets. `clone3` returns `ENOSYS` so glibc falls back to `clone`.
+   `AF_INET`/`AF_INET6` sockets, `io_uring_setup`, `ptrace`, `process_vm_*`, `pidfd_getfd` and
+   x32 syscalls. `clone3` returns `ENOSYS` so glibc falls back to `clone`.
    Fails closed: if the kernel refuses the filter, the runner exits and nothing runs.
    x86_64 and aarch64 only.
 3. **Audit hook** (`rl_env/sandbox.py`, `RUNNER_SOURCE`). An irrevocable `sys.addaudithook`
@@ -42,6 +43,16 @@ Outermost first. Each layer assumes the ones above it may be bypassed.
 5. **Workspace containment** (`TaskEnv._resolve`). Tool paths are resolved and must stay
    inside the workspace. `read_file` cannot escape through `..` or symlinks.
 
+## When evaluating real models
+
+`rl-env-llm` must reach a model API, so its container has network access and holds an API key.
+This removes the container's network layer; the seccomp filter and audit hook are then what keep
+agent code offline. The parent process is marked non-dumpable, so agent code running as the same
+user cannot read its memory or environment through `/proc`, and the filter denies `ptrace`,
+`process_vm_readv` and `pidfd_getfd`. The key is not passed to the agent's process, the client
+refuses redirects and remote plain-HTTP endpoints, and error messages redact it. Use a key with a
+low credit limit and an expiry date.
+
 ## Evidence
 
 - `tests/test_sandbox.py`: grandchildren killed on timeout; background children reaped;
@@ -52,6 +63,8 @@ Outermost first. Each layer assumes the ones above it may be bypassed.
 - `tests/test_seccomp.py`: program structure; the filter is attached (`Seccomp: 2`);
   a `_posixsubprocess.fork_exec` bypass runs no child; threads still work; raw IP sockets
   are refused.
+- `tests/test_llm.py`: the kernel filter denies reading other processes; the parent's
+  environment is unreadable; the key never reaches output files, errors or redirect targets.
 - CI `docker` job: the container tests pass under the hardened flags; the container has no
   network; its root filesystem is read-only; it runs as UID 10001.
 

@@ -34,13 +34,15 @@ a hidden ground truth, a grader with per-field partial credit, and an independen
 | `rl_env/registry.py` | name → task factory |
 | `rl_env/baselines.py` | oracle solvers (one per family) and a random policy |
 | `rl_env/evaluate.py` | evaluation harness and CLI (`rl-env-eval` / `python -m rl_env`) |
+| `rl_env/llm.py` | chat API client (retries, spending cap) and `LLMPolicy` |
+| `rl_env/llm_eval.py` | real-model evaluation CLI (`rl-env-llm`) and comparison table |
 
 ## Quick start
 
 ```bash
 pip install -e ".[dev]"
 
-python -m unittest discover tests -v                 # 74 tests
+python -m unittest discover tests -v                 # 93 tests
 ruff check . && ruff format --check .                # lint and format
 
 rl-env-eval --family gc_orf --policy oracle --seeds 20
@@ -59,22 +61,46 @@ docker run --rm --init --network none --read-only \
   rl-env
 ```
 
-## Using it with an agent
+## Evaluating real models
 
-A policy is any callable `obs: str -> action`, where `action` is a JSON string or dict.
+`rl-env-llm` runs any model behind an OpenAI-compatible chat API. The default is OpenRouter,
+which serves many vendors' models with one key. The key is read from `OPENROUTER_API_KEY` and is
+never written to disk or to the results. To change keys, set a new value.
+
+This run needs network access, so it leaves out `--network none`. The model's own code still
+cannot reach the network: the seccomp filter and audit hook block it. In PowerShell:
+
+```powershell
+$env:OPENROUTER_API_KEY = Read-Host "Paste your OpenRouter key"
+
+docker run --rm --init --read-only `
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m `
+  --cap-drop ALL --security-opt no-new-privileges:true `
+  --pids-limit 128 --memory 512m --memory-swap 512m --cpus 1 `
+  -e OPENROUTER_API_KEY -v "${PWD}\results:/results" `
+  rl-env rl-env-llm --out /results `
+  --models qwen/qwen4-35b-a3b mistralai/mistral-5-nano --seeds 3 --max-cost 0.50
+```
+
+Use `rl-env-llm --check-key` to see the key's expiry date and remaining limit at no cost. Each run
+writes `summary.md` (a comparison table), `summary.json` and `episodes.jsonl` (full transcripts).
+
+- `--max-cost` stops the run once the reported spend reaches the cap. It is checked before each
+  call, so the last call can go slightly over.
+- API failures are reported separately and never counted as a score of 0.
+- For a local model, use for example `--base-url http://localhost:11434/v1 --models llama3.2`.
+
+To plug in your own agent, pass `run_episode` any callable `obs: str -> action`. It receives only
+the latest observation, so it must keep the conversation itself, as `rl_env.llm.LLMPolicy` does.
 
 ```python
 from rl_env import TaskEnv, make_gc_orf_task, run_episode
+from rl_env.llm import ChatClient, LLMPolicy
 
-
-def my_llm_policy(obs: str) -> str:
-    # Send `obs` to your model and return its reply. The env parses one JSON object from it.
-    ...
-
-
-with TaskEnv(make_gc_orf_task, max_steps=12) as env:
-    result = run_episode(env, my_llm_policy, seed=7)
-    print(result.score, result.detail, result.invalid_actions)
+client = ChatClient("your-key", max_cost=0.25)
+with TaskEnv(make_gc_orf_task) as env:
+    result = run_episode(env, LLMPolicy(client, "mistralai/mistral-5-nano"), seed=7)
+    print(result.score, result.detail, f"${client.cost:.4f}")
 ```
 
 Invalid JSON, unknown tools, and path escapes return an error observation and a small penalty.
@@ -120,7 +146,7 @@ stay below 0.2.
 
 - **Determinism**: tasks come from integer seeds. Train and eval splits should use disjoint seed
   ranges.
-- **Tests**: 74 unit and integration tests cover the sandbox layers and known bypass routes, the
+- **Tests**: 93 unit and integration tests cover the sandbox layers and known bypass routes, the
   ORF and motif algorithms, grader edge cases
   (booleans are not integers, partial credit, order-insensitive positions), path containment,
   timeouts, truncation, workspace cleanup, oracle solvability, and the CLI gate.
